@@ -1,7 +1,8 @@
-/**************************************************************************************************/
-// File: wsusscn2cli.go
-// Author: Jon Smith
+// File: wsusscn.go
+// Original Author: Jon Smith
+// Author: Larson Thorpe
 // Copyright: Hash Authority, LLC 2018
+// Copyright Larson Thorpe 2026
 // Description: Command-line tool using wsusscn2.cab API
 // Versions:
 // 0.1.0: Initial release with basic commands
@@ -12,253 +13,17 @@
 // 0.1.5: Added listsupersede
 // 0.2.0: Use new API endpoint
 // 0.3.0: New /cve endpoint. Added "arch" and "is_in_file" column to /update. Added -k option.
-/**************************************************************************************************/
+// 0.3.1: Restructure codebase for modern Go standards.
+
 package main
 
 import (
-	"crypto/tls"
-	"encoding/json"     //api
-	"errors"            //new error
-	"fmt"               //printing
 	"io"                //multiwriter for logging
 	"io/ioutil"         //writing to file
-	"log"               //logging
-	"net/http"          //http client
-	"net/http/httputil" //http debug
-	"os"                //testing existence of a file
-	"path/filepath"     //splitting paths
-	"regexp"            //include/exclude pattern matching
-	"strconv"           //parsing boolean
-	"strings"
-	"time" //saving current time to marks.json
-
 	"github.com/urfave/cli" //cli structure
+	"github.com/yourname/wsusscn/lib"
 )
 
-/**************************************************************************************************/
-/*                                                                                                */
-/*                                           CONSTANTS                                            */
-/*                                                                                                */
-/**************************************************************************************************/
-
-/**************************************************************************************************/
-/*                                                                                                */
-/*                                             TYPES                                              */
-/*                                                                                                */
-/**************************************************************************************************/
-// Update: Structure for update records
-type Update struct {
-	Bundles             string `json:"bundles"`
-	ClassificationTitle string `json:"classification_title"`
-	CompanyTitle        string `json:"company_title"`
-	Description         string `json:"description"`
-	InstallBehavior     string `json:"install_behavior"`
-	IsBeta              string `json:"is_beta"`
-	IsBundled           string `json:"is_bundled"`
-	IsPublic            string `json:"is_public"`
-	IsSuperseded        string `json:"is_superseded"`
-	Kb                  string `json:"kb"`
-	Language            string `json:"language"`
-	Arch                string `json:"arch"`
-	MoreInfoUrl         string `json:"more_info_url"`
-	MsrcSeverity        string `json:"msrc_severity"`
-	ProductFamilyTitle  string `json:"product_family_title"`
-	ProductTitle        string `json:"product_title"`
-	PublicationState    string `json:"publication_state"`
-	Readiness           string `json:"readiness"`
-	Supersedes          string `json:"supersedes"`
-	SupportUrl          string `json:"support_url"`
-	UninstallBehavior   string `json:"uninstall_behavior"`
-	UninstallNotes      string `json:"uninstall_notes"`
-	UpdateCreationDate  string `json:"update_creation_date"`
-	UpdateRevision      string `json:"update_revision"`
-	UpdateTitle         string `json:"update_title"`
-	UpdateType          string `json:"update_type"`
-	UpdateUid           string `json:"update_uid"`
-}
-
-// Classification: Structure for classification records
-type Classification struct {
-	ClassificationUid      string `json:"classification_uid"`
-	ClassificationRevision string `json:"classification_revision"`
-	ClassificationTitle    string `json:"classification_title"`
-}
-
-// Product: Structure for product records
-type Product struct {
-	ProductUid      string `json:"product_uid"`
-	ProductRevision string `json:"product_revision"`
-	ProductTitle    string `json:"product_title"`
-}
-
-// ProductFamily: Structure for product family records
-type ProductFamily struct {
-	ProductFamilyUid      string `json:"product_family_uid"`
-	ProductFamilyRevision string `json:"product_family_revision"`
-	ProductFamilyTitle    string `json:"product_family_title"`
-}
-
-//UpdateSupersede: Structure for superseded update records
-type UpdateSupersede struct {
-	UpdateUid          string `json:"update_uid"`
-	UpdateTitle        string `json:"update_title"`
-	UpdateCreationDate string `json:"update_creation_date"`
-	ProductTitle       string `json:"product_title"`
-	IsSuperseded       string `json:"is_superseded"`
-	SuperUpdateUid     string `json:"super_uid"`
-	SuperTitle         string `json:"super_title"`
-	SuperCreationDate  string `json:"super_creation_date"`
-	SuperProductTitle  string `json:"super_product_title"`
-	SuperIsSuperseded  string `json:"super_is_superseded"`
-}
-
-// Cve: Structure for cve records
-type Cve struct {
-	Cve                   string `json:"cve"`
-	CveTitle              string `json:"cve_title"`
-	UpdateUid             string `json:"update_uid"`
-	Cvssv3BaseScore       string `json:"cvssv3_base_score"`
-	Cvssv3TemporalScore   string `json:"cvssv3_temporal_score"`
-    Cvssv3Vector          string `json:"cvssv3_vector"`
-	UpdateTitle           string `json:"update_title"`
-	Kb                    string `json:"kb"`
-	ProductTitle          string `json:"product_title"`
-	ProductFamilyTitle    string `json:"product_family_title"`
-	ClassificationTitle   string `json:"classification_title"`
-	MsrcSeverity          string `json:"msrc_severity"`
-	Arch                  string `json:"arch"`
-	IsInFile              string `json:"is_in_file"`
-	IsSuperseded          string `json:"is_superseded"`
-	LatestSupersessionUid string `json:"latest_supersession_uid"`
-}
-
-// wConfig: wsusscn2cli config file
-type wConfig struct {
-	ApiServer string `json:"api_server"`
-	ApiPort   string `json:"api_port"`
-	ApiKey    string `json:"api_key"`
-}
-
-/**************************************************************************************************/
-/*                                                                                                */
-/*                                           FUNCTIONS                                            */
-/*                                                                                                */
-/**************************************************************************************************/
-// check logs and exits if an error occurs
-func check(e error) {
-	if e != nil {
-		log.Fatalf("%s", e)
-	}
-}
-
-func strToBool(str string) bool {
-	b, err := strconv.ParseBool(str)
-	check(err)
-	return b
-}
-
-func strToMap(input string) map[string]int {
-	m := make(map[string]int)
-	for _, v := range strings.Split(input, ",") {
-		trimmedV := strings.ToLower(strings.TrimSpace(v))
-		m[trimmedV] = 1
-	}
-	return m
-}
-
-func strToSlice(input string) []string {
-	inputSlice := strings.Split(input, ",")
-	for i, v := range inputSlice {
-		inputSlice[i] = strings.ToLower(strings.TrimSpace(v))
-	}
-	return inputSlice
-}
-
-// pathMatch returns true if any pattern matches
-func pathMatch(matches []string, path string) bool {
-	for _, v := range matches {
-		matched, _ := regexp.MatchString(v, path)
-		if matched {
-			return true
-		}
-	}
-	return false
-}
-
-func createNewHttpReq(url string, key string) *http.Request {
-	req, err := http.NewRequest("GET", url, nil)
-	check(err)
-	req.SetBasicAuth("u", key)
-	return req
-}
-
-func getJson(c *http.Client, req *http.Request, debug bool, insecure bool, target interface{}) error {
-	log.Println("GET " + req.URL.String())
-
-	if debug {
-		requestDump, err := httputil.DumpRequest(req, true)
-		if err != nil {
-			fmt.Println(err)
-		}
-		fmt.Println(string(requestDump))
-	}
-
-	if insecure {
-		http.DefaultTransport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-
-	r, err := c.Do(req)
-
-	if err != nil {
-		return err
-	}
-
-	if debug {
-		responseDump, err := httputil.DumpResponse(r, true)
-		if err != nil {
-			fmt.Println(err)
-		}
-		fmt.Println(string(responseDump))
-	}
-
-	if r.StatusCode == http.StatusUnauthorized {
-		return errors.New("Unauthorized request to service")
-	} else if r.StatusCode == http.StatusForbidden {
-		return errors.New("Forbidden request to service")
-	} else if r.StatusCode == http.StatusNotFound {
-		return errors.New("Resource not found (404) received from service")
-	} else if r.StatusCode != 200 {
-		return errors.New(fmt.Sprintf("Unknown HTTP error (%d) received from service", r.StatusCode))
-	}
-
-	defer r.Body.Close()
-
-	return json.NewDecoder(r.Body).Decode(target)
-}
-
-// readConfig reads in configuration items
-func readConfig(file string) wConfig {
-	var c = wConfig{}
-	_, err := os.Stat(file)
-	if err == nil {
-		f, _ := os.Open(file)
-		defer f.Close()
-		decoder := json.NewDecoder(f)
-		err := decoder.Decode(&c)
-		check(err)
-	} else {
-		if !os.IsNotExist(err) {
-			log.Fatalf("Unable to read %s: %s\n", file, err)
-		}
-	}
-	return c
-}
-
-/**************************************************************************************************/
-/*                                                                                                */
-/*                                             MAIN                                               */
-/*                                                                                                */
-/**************************************************************************************************/
 func main() {
 	var apiKey string //userinput, required
 	var apiUrl string //url to wsusscn2 api
@@ -323,7 +88,7 @@ func main() {
 	check(err)
 	execPath := filepath.Dir(ex)
 
-	config := readConfig(execPath + "/wsusscn2cli.json")
+	config := readConfig(execPath + "/wsusscn2.json")
 
 	if config.ApiPort != "" {
 		apiUrl = strings.Replace(apiUrl, "443", config.ApiPort, -1)
@@ -333,13 +98,13 @@ func main() {
 		apiUrl = strings.Replace(apiUrl, "api.wsusscn2.cab", config.ApiServer, -1)
 	}
 
-	logFile, err := os.OpenFile("wsusscn2cli.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	logFile, err := os.OpenFile("wsusscn2.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 
 	app := cli.NewApp()
-	app.Name = "wsusscn2cli"
-	app.Version = "0.3.0"
+	app.Name = "wsusscn"
+	app.Version = "0.3.1"
 	app.Usage = "wsusscn2.cab integration"
-	app.Copyright = "(c) 2018 Hash Authority, LLC"
+	app.Copyright = "(c) 2026 Larson Thorpe; (c) 2018 Hash Authority, LLC"
 	app.Commands = []cli.Command{
 		{
 			Name:  "listclassification",
@@ -378,7 +143,7 @@ func main() {
 
 				//Authentication setup
 				if apiKey == "" && config.ApiKey == "" {
-					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn2cli setapikey --api_key 1234")
+					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn setapikey --api_key 1234")
 				}
 
 				if apiKey == "" {
@@ -436,7 +201,7 @@ func main() {
 
 				//Authentication setup
 				if apiKey == "" && config.ApiKey == "" {
-					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn2cli setapikey --api_key 1234")
+					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn setapikey --api_key 1234")
 				}
 
 				if apiKey == "" {
@@ -494,7 +259,7 @@ func main() {
 
 				//Authentication setup
 				if apiKey == "" && config.ApiKey == "" {
-					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn2cli setapikey --api_key 1234")
+					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn setapikey --api_key 1234")
 				}
 
 				if apiKey == "" {
@@ -626,7 +391,7 @@ func main() {
 
 				//Authentication setup
 				if apiKey == "" && config.ApiKey == "" {
-					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn2cli setapikey --api_key 1234")
+					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn setapikey --api_key 1234")
 				}
 
 				if apiKey == "" {
@@ -893,7 +658,7 @@ func main() {
 
 				//Authentication setup
 				if apiKey == "" && config.ApiKey == "" {
-					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn2cli setapikey --api_key 1234")
+					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn setapikey --api_key 1234")
 				}
 
 				if apiKey == "" {
@@ -1274,7 +1039,7 @@ func main() {
 
 				//Authentication setup
 				if apiKey == "" && config.ApiKey == "" {
-					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn2cli setapikey --api_key 1234")
+					log.Fatalf("Unable to find api key. use api_key or set one using wsusscn setapikey --api_key 1234")
 				}
 
 				if apiKey == "" {
@@ -1467,7 +1232,7 @@ func main() {
 				config.ApiKey = apiKey
 
 				configJson, _ := json.Marshal(config)
-				err = ioutil.WriteFile(execPath+"/wsusscn2cli.json", configJson, 0644)
+				err = ioutil.WriteFile(execPath+"/wsusscn2.json", configJson, 0644)
 				check(err)
 				return nil
 			},
