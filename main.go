@@ -21,7 +21,7 @@ import (
 	"io"                //multiwriter for logging
 	"io/ioutil"         //writing to file
 	"github.com/urfave/cli" //cli structure
-	"github.com/yourname/wsusscn/lib"
+	"github.com/Lrs121/wsusscn/lib"
 )
 
 func main() {
